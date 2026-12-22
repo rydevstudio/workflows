@@ -1,5 +1,5 @@
-# Workflow pusat: publikasi dokumentasi Markdown ke Rydev.
-# Dipanggil dari repo proyek: uses: rydevstudio/workflows/.github/workflows/publish-docs.yml@v1
+# Workflow pusat untuk repo rydevstudio/workflows (.github/workflows/publish-docs.yml).
+# Panduan: D:\Workspace\AI-Standards\standards\PUBLIKASI-DOKUMENTASI.md
 name: Publikasi dokumentasi ke Rydev
 
 on:
@@ -9,12 +9,19 @@ on:
         description: Alamat Rydev
         type: string
         default: https://reyzal.web.id
+      workspace:
+        description: Slug workspace Rydev tujuan (dipakai OIDC)
+        type: string
+        default: personal
     secrets:
+      # Opsional sejak v2: tanpa secret, workflow memakai identitas OIDC GitHub
+      # (pemanggil wajib memberi `id-token: write`, owner diizinkan di Rydev).
       RW_DOCS_TOKEN:
-        required: true
+        required: false
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
@@ -24,6 +31,9 @@ jobs:
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,6 +57,7 @@ jobs:
       - name: Kirim file Markdown
         env:
           RW_DOCS_URL: ${{ inputs.rydev-url }}
+          RW_DOCS_WORKSPACE: ${{ inputs.workspace }}
           RW_DOCS_TOKEN: ${{ secrets.RW_DOCS_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_NOTES: ${{ github.event.release.body }}
@@ -80,10 +91,29 @@ jobs:
             files,
           };
 
+          // Token tersimpan bila ada; selain itu token OIDC GitHub dengan audience
+          // <origin Rydev>/w/<workspace>: workspace tujuan dipilih repo ini.
+          async function credential() {
+            if (env.RW_DOCS_TOKEN) return env.RW_DOCS_TOKEN;
+            if (!env.ACTIONS_ID_TOKEN_REQUEST_URL) {
+              throw new Error('Tambahkan "permissions: id-token: write" di workflow pemanggil (atau secret RW_DOCS_TOKEN).');
+            }
+            if (!/^[a-z0-9][a-z0-9-]{1,38}$/.test(env.RW_DOCS_WORKSPACE || '')) {
+              throw new Error('Input workspace harus slug workspace Rydev, mis. personal.');
+            }
+            const audience = `${new URL(env.RW_DOCS_URL).origin}/w/${env.RW_DOCS_WORKSPACE}`;
+            const res = await fetch(`${env.ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${encodeURIComponent(audience)}`, {
+              headers: { authorization: `bearer ${env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+            });
+            if (!res.ok) throw new Error(`Token OIDC GitHub gagal diminta (${res.status}).`);
+            return (await res.json()).value;
+          }
+
           (async () => {
+            const bearer = await credential();
             const res = await fetch(`${env.RW_DOCS_URL}/api/ci/docs/sync`, {
               method: 'POST',
-              headers: { authorization: `Bearer ${env.RW_DOCS_TOKEN}`, 'content-type': 'application/json' },
+              headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
               body: JSON.stringify(body),
             });
             const out = await res.json().catch(() => ({}));
@@ -91,6 +121,6 @@ jobs:
               console.error(`Gagal (${res.status}): ${out.error?.message ?? 'tanpa keterangan'}`);
               process.exit(1);
             }
-            console.log(`Berhasil: +${out.added} ~${out.changed} -${out.removed} =${out.unchanged} (${files.length} file)`);
-          })();
+            console.log(`Berhasil: +${out.added} ~${out.changed} -${out.removed} =${out.unchanged} (${files.length} file, ${out.tokenName})`);
+          })().catch((error) => { console.error(error.message); process.exit(1); });
           EOF

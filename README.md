@@ -5,7 +5,7 @@ Reusable workflow GitHub Actions untuk repositori di organisasi `rydevstudio`.
 ## `publish-docs.yml`
 
 Mengirim semua file Markdown (`*.md`) sebuah repo ke menu **Dokumentasi** di Rydev
-(workspace `portal`, folder `Dokumentasi Proyek/<pemilik>/<nama>/`, khusus admin).
+(folder `Dokumentasi Proyek/<pemilik>/<nama>/`, khusus admin).
 
 Pasang di repo proyek sebagai `.github/workflows/publish-docs.yml`:
 
@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: publish-docs
@@ -29,21 +30,26 @@ concurrency:
 
 jobs:
   docs:
-    uses: rydevstudio/workflows/.github/workflows/publish-docs.yml@v1
-    secrets:
-      RW_DOCS_TOKEN: ${{ secrets.RW_DOCS_TOKEN }}
+    uses: rydevstudio/workflows/.github/workflows/publish-docs.yml@v2
 ```
 
-Lalu buat token di Rydev (**Dokumentasi → Token**) untuk repo itu dan simpan sebagai
-secret `RW_DOCS_TOKEN` (Settings → Secrets and variables → Actions). Jangan menaruh
-token di file, chat, atau log.
+Tidak ada secret. Job meminta token OIDC GitHub (audience = `<origin Rydev>/w/<workspace>`)
+dan Rydev memverifikasinya. Bawaan: `rydev-url: https://reyzal.web.id`, `workspace: personal`.
+Syarat sekali saja: admin workspace itu mengizinkan owner `rydevstudio` di
+**Dokumentasi → GitHub OIDC**.
+
+Alternatif (CI lain atau repo lama): teruskan secret `RW_DOCS_TOKEN` dengan
+`secrets: { RW_DOCS_TOKEN: ${{ secrets.RW_DOCS_TOKEN }} }`. Bila secret terisi,
+workflow memakai token; bila kosong, memakai OIDC.
 
 Perilaku keamanan:
 
 - Hanya berjalan dari branch default (push/manual) dan dari rilis yang tag-nya bagian
   dari branch default.
 - Isi file dibaca dari objek git; symlink dilewati.
-- Token tidak pernah dicetak; Rydev hanya menyimpan hash-nya.
+- Token tidak pernah dicetak; Rydev hanya menyimpan hash token tersimpan.
+- Rydev hanya menerima token OIDC dari workflow ini, dari owner tepercaya (ID akun
+  dikunci pada pemakaian pertama), untuk push, rilis, atau jalan manual.
 
-Perubahan yang mengubah perilaku dirilis sebagai tag baru (`v1`, `v2`, …). Tag `v1`
-hanya dipindah untuk perbaikan yang kompatibel.
+Perubahan yang mengubah perilaku dirilis sebagai tag baru. `v1` = khusus token,
+`v2` = OIDC dengan token sebagai alternatif. Tag hanya dipindah untuk perbaikan yang kompatibel.
