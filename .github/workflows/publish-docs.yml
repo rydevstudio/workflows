@@ -1,0 +1,96 @@
+# Workflow pusat: publikasi dokumentasi Markdown ke Rydev.
+# Dipanggil dari repo proyek: uses: rydevstudio/workflows/.github/workflows/publish-docs.yml@v1
+name: Publikasi dokumentasi ke Rydev
+
+on:
+  workflow_call:
+    inputs:
+      rydev-url:
+        description: Alamat Rydev
+        type: string
+        default: https://reyzal.web.id
+    secrets:
+      RW_DOCS_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # Hanya branch default (push/manual) atau rilis; branch lain tidak boleh menimpa dokumentasi.
+    if: >-
+      github.event_name == 'release' ||
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Pastikan tag rilis berasal dari branch default
+        if: github.event_name == 'release'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if ! git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"; then
+            echo "Tag rilis bukan bagian dari $DEFAULT_BRANCH; dokumentasi tidak dikirim." >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Kirim file Markdown
+        env:
+          RW_DOCS_URL: ${{ inputs.rydev-url }}
+          RW_DOCS_TOKEN: ${{ secrets.RW_DOCS_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NOTES: ${{ github.event.release.body }}
+        run: |
+          node - <<'EOF'
+          const { execFileSync } = require('node:child_process');
+          const env = process.env;
+          const git = (args, encoding = 'utf8') => execFileSync('git', args, { encoding, maxBuffer: 64 * 1024 * 1024 });
+
+          // Isi dibaca dari objek git, bukan dari disk: symlink (mode 120000) dilewati
+          // dan tidak ada file di luar repo yang ikut terbaca.
+          const entries = git(['ls-files', '-s', '-z', '--', '*.md', '*.MD'])
+            .split('\0').filter(Boolean)
+            .map((line) => { const [meta, path] = line.split('\t'); const [mode, sha] = meta.split(' '); return { mode, sha, path }; })
+            .filter((entry) => entry.mode === '100644' || entry.mode === '100755');
+          if (entries.length > 500) throw new Error(`Terlalu banyak file Markdown: ${entries.length} (maksimal 500).`);
+          const files = entries.map(({ sha, path }) => {
+            const bytes = git(['cat-file', 'blob', sha], 'buffer');
+            if (bytes.length > 1024 * 1024) throw new Error(`${path} lebih dari 1 MiB.`);
+            return { path, content: bytes.toString('utf8') };
+          });
+
+          const event = { release: 'release', workflow_dispatch: 'manual' }[env.GITHUB_EVENT_NAME] ?? 'push';
+          const body = {
+            event,
+            ref: env.GITHUB_REF,
+            commit: env.GITHUB_SHA,
+            commitMessage: git(['log', '-1', '--format=%B']).slice(0, 2000),
+            releaseTag: env.RELEASE_TAG || null,
+            notes: (env.RELEASE_NOTES || '').slice(0, 20000) || null,
+            files,
+          };
+
+          (async () => {
+            const res = await fetch(`${env.RW_DOCS_URL}/api/ci/docs/sync`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${env.RW_DOCS_TOKEN}`, 'content-type': 'application/json' },
+              body: JSON.stringify(body),
+            });
+            const out = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              console.error(`Gagal (${res.status}): ${out.error?.message ?? 'tanpa keterangan'}`);
+              process.exit(1);
+            }
+            console.log(`Berhasil: +${out.added} ~${out.changed} -${out.removed} =${out.unchanged} (${files.length} file)`);
+          })();
+          EOF
